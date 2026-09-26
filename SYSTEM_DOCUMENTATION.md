@@ -2,7 +2,7 @@
 
 > **Purpose:** This document is a complete technical reference for the BrainHealth FYP. It is written to be fed to an AI (or read by a new engineer) to give full understanding of the system: stack, architecture, data model, RBAC, authentication flow, API surface, and design patterns used.
 
-> **Build status (verified 2026-09-26):** this document describes the NestJS API, the Next.js web app, the questionnaire module (§5.4) and the ML service (§5.7). The **React Native mobile app described in `IMPLEMENTATION_BRIEF.md` has NOT been built** — no `brainhealth-mobile/` folder exists, and the mobile-related backend changes (`expoPushToken`, `POST /user/push-token`, OAuth `redirect_uri` allow-list) are not implemented. Nothing below refers to mobile functionality.
+> **Build status:** this document describes the NestJS API, the Next.js web app, the questionnaire module (§5.4), the screening/fusion module and the ML service (§5.7). A React Native mobile app now exists in `brainhealth-mobile/` (Phase 1: **patient-only** app; see its README). It consumes the API unchanged; the mobile-specific backend changes from `IMPLEMENTATION_BRIEF.md` (`expoPushToken` + `POST /user/push-token`, OAuth `redirect_uri`/code exchange) are **not implemented yet**.
 
 ---
 
@@ -45,7 +45,7 @@
 | 🔐 Auth | Email/password + Google OAuth with JWT access + refresh tokens |
 | 📓 Journaling | Private journal entries with automatic AI emotion detection |
 | 😊 Mood Tracking | Daily mood logs with 7-day insights and charts |
-| 🤖 AI Chatbot | Claude Haiku-powered mental health companion |
+| 🤖 AI Chatbot | Groq-hosted (`openai/gpt-oss-120b`) mental health companion |
 | 🧠 CBT Exercises | Cognitive Behavioral Therapy exercise library |
 | 📅 Appointments | Patient books, therapist confirms/completes sessions |
 | 👨‍⚕️ Therapist Directory | Browse & review verified therapists |
@@ -71,7 +71,7 @@
 | JWT | `@nestjs/jwt` | ^11 |
 | Scheduled jobs | `@nestjs/schedule` (Cron) | ^6 |
 | Email | **Nodemailer** | ^9 |
-| AI Chatbot | **Anthropic Claude SDK** (`claude-haiku-4-5`) | ^0.106 |
+| AI Chatbot | **Groq** chat completions (`openai/gpt-oss-120b`, OpenAI-compatible REST) | REST |
 | Emotion detection | **HuggingFace Inference API** (`j-hartmann/emotion-english-distilroberta-base`) | REST |
 | API docs | **Swagger / OpenAPI** | ^11 |
 | Validation | `class-validator` + `class-transformer` | ^0.14 / ^0.5 |
@@ -146,7 +146,7 @@ External services called BY the backend:
   │  model: emotion-english-distilroberta    │
   │  → used in Journal & Chatbot services   │
   │                                          │
-  │ Anthropic Claude API (claude-haiku-4-5)  │
+  │ Groq API (openai/gpt-oss-120b)           │
   │  → Chatbot service                       │
   │                                          │
   │ Google OAuth 2.0                         │
@@ -280,6 +280,7 @@ RiskAssessment (risk_assessments)            ← rule-based risk indicator, not 
 Notification (notifications)
  ├── userId: String (FK-like, but no relation constraint)
  ├── title, message, type
+ ├── relatedUserId?: String   (CRISIS_ALERT: the patient concerned)
  ├── isRead: Boolean
  └── createdAt
 ```
@@ -330,7 +331,7 @@ Authentication uses **4 Passport strategies** + **dual JWT tokens**:
 |---|---|---|---|
 | `LocalStrategy` | `LocalAuthGuard` | `POST /auth/signin` | Validates email + password |
 | `JwtStrategy` | `JwtAuthGuard` | Any protected endpoint | Validates access token from `Authorization: Bearer <token>` |
-| `RefreshStrategy` | `RefreshAuthGuard` | `POST /auth/refresh` | Validates refresh token (also from Bearer header), checks Argon2 hash against DB |
+| `RefreshStrategy` | `RefreshAuthGuard` | `POST /auth/refresh` | Validates the refresh token sent in the JSON **body** field `refresh` (not a Bearer header), checks Argon2 hash against DB |
 | `GoogleStrategy` | `GoogleAuthGuard` | `GET /auth/google/login` + callback | Google OAuth2 PKCE flow |
 
 #### Token System
@@ -577,11 +578,11 @@ export class AdminController { ... }
 2. Detect emotion via HuggingFace.
 3. Check crisis keywords.
 4. **If crisis:** save crisis messages to DB, create notification, return `CRISIS_RESPONSE` (hardcoded empathetic message + Umang helpline).
-5. **If not crisis:** fetch last 10 messages as history, build Claude API messages array, call `claude-haiku-4-5-20251001` via Anthropic SDK.
-6. Save user + assistant messages to DB.
+5. **If not crisis:** fetch the **latest** 10 messages as history (newest-first from the DB, then reversed to chronological), build the OpenAI-style messages array (system prompt + history + new message), call Groq (`groqChat` in `src/common/groq.ts`).
+6. Save user + assistant messages to DB. (On a crisis, linked therapists are also alerted; see `NotificationModule`.)
 7. Return `{ reply, detectedEmotion, emotionScore, isCrisis }`.
 
-**System prompt context:** The Claude prompt is domain-specific — it tells Claude it is a mental health companion for Pakistani students, to use CBT techniques, to never diagnose, and to refer users to therapists or the Umang helpline when distressed.
+**System prompt context:** The prompt is domain-specific — it tells the model it is a mental health companion for Pakistani students, to use CBT techniques, to never diagnose, and to refer users to therapists or the Umang helpline when distressed.
 
 ---
 
@@ -677,7 +678,8 @@ Multimodal screening inputs and the rule-based fusion layer. **All models are pr
 | PATCH | `/notification/:id/read` | JWT | Mark notification read (scoped to user) |
 
 **Notification types created by the system:**
-- `CRISIS_DETECTED` — journal or chatbot crisis
+- `CRISIS_DETECTED` — journal, chatbot, screening text/speech or PHQ-9 item 9 crisis (to the patient)
+- `CRISIS_ALERT` — sent to each **linked therapist** (a CONFIRMED/COMPLETED appointment with the patient) when the patient triggers a crisis flag; names the patient and the kind of input, never the content; at most one per patient per therapist every 6 hours; carries `relatedUserId` = the patient. The therapist is also **emailed** (same Nodemailer/`MAIL_*` settings as the weekly reports, via `MailService`): fire-and-forget so a slow or broken mail server never delays or fails the patient's request; the subject has no patient name; the body names the patient and the kind of input but never the content, links to the web `/notifications` page and shows the Umang helpline; names are HTML-escaped. Set `CRISIS_EMAIL_ALERTS=false` to switch email off (in-app alerts continue)
 - `APPOINTMENT_CONFIRMED` — when therapist confirms
 - `APPOINTMENT_CANCELLED` — when either party cancels
 - `REPORT_SENT` — when weekly email is dispatched
@@ -722,13 +724,13 @@ Extends `PrismaClient` and implements `onModuleInit` to call `this.$connect()`. 
 - **Score behavior to keep in mind:** zero-shot multi-label scores are strongly saturated (mostly near 0 or near 1) and the anxiety and stress hypotheses overlap, so treat them as coarse signals, not calibrated probabilities. The emotion model has no "stress" class (an overwhelmed-about-deadlines sentence scored "surprise").
 - **Resilience:** journal/chatbot fall back to neutral/0.5 on 503, non-ok responses and network errors. Screening does not fake values: failed signals are `null` and listed in `unavailableSignals`.
 
-#### Anthropic Claude API
+#### Groq (chatbot)
 
-- **Model:** `claude-haiku-4-5-20251001`
-- **SDK:** `@anthropic-ai/sdk`
-- **Used by:** `ChatbotService.sendMessage()`
-- **Max tokens:** 512 (concise responses)
-- **Fallback:** if Claude SDK throws, the fallback reply is returned without crashing the endpoint.
+- **Endpoint:** `https://api.groq.com/openai/v1/chat/completions` (OpenAI-compatible), helper `groqChat()` in `src/common/groq.ts`.
+- **Model:** `openai/gpt-oss-120b` by default (`GROQ_MODEL` overrides). The Llama 3.3 70B model named in the original plan is no longer served by Groq; other chat models on the key at the time of writing: `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`.
+- **Reasoning models:** gpt-oss returns a separate `reasoning` field; only `message.content` is ever used, and it is never shown to users. `reasoning_effort: "low"` keeps replies fast (about 1 s) and the token budget is generous because hidden reasoning counts toward it.
+- **Auth:** `Authorization: Bearer ${GROQ_API_KEY}`.
+- **Fallback:** on any error (no key, non-2xx, timeout, empty reply) the canned fallback reply is returned and the endpoint does not fail. The backend logs `Groq chat error: ...`, so a bad key is visible in the log even though users see the fallback.
 
 #### Google OAuth 2.0
 
@@ -776,6 +778,7 @@ brainhealth-frontend/src/
  │   ├── (dashboard)/          Dashboard route group (AuthGuard wrapped)
  │   │   ├── layout.tsx        AuthGuard + Navbar wrapper
  │   │   ├── journal/          Journal list + new + detail + edit pages
+ │   │   ├── notifications/    Notification list (therapists see patient crisis alerts here)
  │   │   └── settings/         Profile settings page
  │   └── api/                  Next.js API routes (if any)
  │
@@ -796,7 +799,8 @@ brainhealth-frontend/src/
  │   ├── useJournals.ts        Fetch /journal/my (React Query)
  │   ├── useJournalDetail.ts   Fetch /journal/:id
  │   ├── useCreateJournal.ts   Create journal mutation
- │   └── useUpdateJournal.ts   Update journal mutation + cache invalidation
+ │   ├── useUpdateJournal.ts   Update journal mutation + cache invalidation
+ │   └── useNotifications.ts   Fetch /notification/my, unread count, mark-read (optimistic)
  │
  ├── store/
  │   └── authStore.ts          Zustand auth store (persisted to localStorage)
@@ -977,7 +981,7 @@ Swagger UI: `http://localhost:8001/api/docs`
 |---|---|---|---|---|
 | POST | /auth/signup | None | `{name, email, password}` | Register |
 | POST | /auth/signin | None | `{email, password}` | Login |
-| POST | /auth/refresh | RefreshToken | Bearer refresh token | Rotate tokens |
+| POST | /auth/refresh | RefreshToken | `{refresh}` (refresh token in the body) | Rotate tokens |
 | POST | /auth/signout | JWT | — | Invalidate refresh token |
 | GET | /auth/google/login | None | — | Start Google OAuth |
 | GET | /auth/google/callback | None | — | Google OAuth callback |
@@ -1087,7 +1091,7 @@ Swagger UI: `http://localhost:8001/api/docs`
 | **DTO pattern** | All controllers | `class-validator` decorated DTOs validate and type-shape incoming request bodies. |
 | **Transaction script** | `UserService.updateProfile()` | `prisma.$transaction()` ensures profile update + sub-profile upsert are atomic. |
 | **Ownership-verified read** | Journal, Chatbot | `findFirst({ where: { id, userId } })` — combines existence check + authorization in one DB query, preventing IDOR. |
-| **Graceful degradation** | HuggingFace, Claude | Both external API calls have try/catch with neutral fallbacks — external API failure never crashes the feature. |
+| **Graceful degradation** | HuggingFace, Groq | Both external API calls have try/catch with neutral fallbacks — external API failure never crashes the feature. |
 
 ### Frontend
 
@@ -1195,7 +1199,8 @@ Every Sunday at 00:00 (server time)
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret |
 | `GOOGLE_CALLBACK_URL` | OAuth callback URL (e.g., `http://localhost:8001/auth/google/callback`) |
 | `FRONTEND_URL` | Frontend origin for CORS + Google redirect (e.g., `http://localhost:3000`) |
-| `CLAUDE_API_KEY` | Anthropic Claude API key |
+| `GROQ_API_KEY` | Groq API key (chatbot) |
+| `GROQ_MODEL` | Optional chat model override (default `openai/gpt-oss-120b`) |
 | `HUGGINGFACE_API_KEY` | HuggingFace token (must be allowed to call Inference Providers; see §5.6) |
 | `HF_EMOTION_MODEL` / `HF_SENTIMENT_MODEL` / `HF_ZEROSHOT_MODEL` | Optional model-id overrides for text analysis |
 | `ML_SERVICE_URL` | Internal ML service base URL (default `http://127.0.0.1:8002`) |
@@ -1203,7 +1208,8 @@ Every Sunday at 00:00 (server time)
 | `MAIL_HOST` | SMTP host (default: `smtp.gmail.com`) |
 | `MAIL_PORT` | SMTP port (default: `587`) |
 | `MAIL_USER` | Gmail address |
-| `MAIL_PASS` | Gmail app password |
+| `MAIL_PASS` | Gmail **app password** (16 characters; a normal Gmail password is rejected) |
+| `CRISIS_EMAIL_ALERTS` | Set to `false` to stop emailing therapists on patient crisis flags (default: on) |
 
 ### Frontend (`.env.local`)
 
@@ -1231,6 +1237,17 @@ Swagger docs: `http://localhost:8001/api/docs`
 
 The Neon database contains a table `playing_with_neon` (Neon's sample table, not part of this schema). `npx prisma db push` therefore refuses to run without `--accept-data-loss`, because it wants to drop that table. **Do not pass that flag blindly.** Either drop the sample table yourself first, or apply only the additive changes: `prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --script`, remove the `DROP TABLE "playing_with_neon"` line, then `prisma db execute --schema prisma/schema.prisma --file <script>`. This is how the screening tables were added.
 
+### Known issues and gotchas
+
+- **Invalid AI keys silently degrade features.** `HUGGINGFACE_API_KEY` and the old `CLAUDE_API_KEY` were once unfilled placeholders and the graceful fallbacks hid it (emotion always "neutral"; chat always the canned line). Check the backend log for `Groq chat error` / `HuggingFace API error`.
+- **Email credentials were placeholders.** `MAIL_USER` / `MAIL_PASS` in `.env` were unfilled ("your..."); Gmail rejects the login (`535 BadCredentials`), so **no email has ever been sent**, including the weekly guardian reports. Use a Gmail app password (Google Account > Security > 2-Step Verification > App passwords). Email code paths are tested with a local SMTP sink; only real delivery is unverified.
+- **The weekly report email does not HTML-escape names** (`patientName`, `guardianName` are user-controlled and interpolated straight into the HTML). The therapist alert email escapes them via `escapeHtml`; the report should too.
+- **Signup cannot create therapists or guardians.** `CreateUserDto` has no `role`, and `forbidNonWhitelisted` rejects extra fields, so every signup is a PATIENT (the web app's Patient/Therapist selector is not sent). Other roles exist only if set directly in the database.
+- **`PATCH /user/profile`** returns only the base user fields (not the sub-profile); read `/user/profile` for those.
+- **Nested DTOs need `@ValidateNested()`.** `UpdateProfileDto`'s `patientProfile`/`therapistProfile` lacked it, so nothing inside them was validated: bad dates reached Prisma (500) and unknown fields (e.g. `isVerified`, `userId`) were spread into the database write. Fixed and covered by tests through the real `ValidationPipe`; any new nested DTO must do the same.
+- **Journal entries have no minimum length** (content just must be non-empty). Title is limited to 100 characters on update.
+- **Dropped:** the earlier issues "therapists are not notified of crises" (now they are, see `CRISIS_ALERT`), "profile date of birth returns 500" and "a one-word crisis journal entry is rejected" are fixed.
+
 ### Frontend
 
 ```bash
@@ -1251,5 +1268,5 @@ npm run dev                  # starts on http://localhost:3000
 6. **Role enforcement at two levels** — JWT guard (authentication) must pass before `RolesGuard` (authorization).
 7. **No raw errors exposed** — `GlobalExceptionFilter` catches all exceptions; Prisma/DB errors are logged but never surfaced to clients.
 8. **Crisis safety net** — Both the chatbot and journal run keyword-based crisis detection independently, triggering notifications regardless of which channel the user uses.
-9. **Graceful external API failure** — HuggingFace and Claude failures never crash the endpoint — they fall back silently.
+9. **Graceful external API failure** — HuggingFace and Groq failures never crash the endpoint — they fall back silently.
 10. **Email failure isolation** — A Nodemailer failure for one patient in the weekly cron does not abort processing for remaining patients.
