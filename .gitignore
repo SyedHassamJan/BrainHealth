@@ -1,0 +1,6 @@
+# Sub-projects have their own repos (or are unrelated); this repo tracks only the root docs.
+backend/
+brainhealth-frontend/
+brainhealth-ml-service/
+Truus.co-Awwward-Website-main/
+.claude/
