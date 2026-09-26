@@ -13,7 +13,8 @@ This monorepo contains separate projects:
 ## 🚧 Build status (verified 2026-09-26)
 
 - **Mobile app NOT built.** There is no `brainhealth-mobile/` folder anywhere on disk. `IMPLEMENTATION_BRIEF.md` Part C items 1–5 are all still open: Expo scaffold, authStore/Axios/hooks port, Google OAuth deep-link (incl. the backend `redirect_uri` allow-list), core screens, and push notifications (incl. the backend `expoPushToken` column + `POST /user/push-token`). None of that exists in `backend/` either. Do not assume any mobile work is done.
-- Multimodal screening (`MULTIMODAL_SCREENING_BRIEF.md` Part F): item 8 (questionnaire module) and item 9 (`/analyze-face` in `brainhealth-ml-service/`) are done. Items 10–12 (voice, text analysis, fusion) are next; item 13 (mobile screening screens) is blocked until the mobile foundation exists.
+- Multimodal screening (`MULTIMODAL_SCREENING_BRIEF.md` Part F): items 8–12 are done and tested — questionnaires (8), face analysis (9), voice/Whisper (10), text analysis + voice proxy (11), and the rule-based fusion layer with `RiskAssessment`, face proxy and history endpoints (12). Item 13 (mobile screening screens) is **blocked until the mobile foundation exists**; item 14's backend query already exists (`GET /screening/history`); item 15 (dataset-evaluation scripts for the FYP report) is not started. Methodology and limitations: `FUSION_METHODOLOGY.md`.
+- The fusion layer is **rule-based, not a trained model**; never describe it as a "prediction model" or "diagnosis" — it is a *risk indicator / screening result*.
 
 ## 📄 Full System Documentation
 

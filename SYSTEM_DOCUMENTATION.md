@@ -260,6 +260,23 @@ TherapistReview (therapist_reviews)
  ├── rating: Int, comment?
  └── createdAt
 
+QuestionnaireResponse (questionnaire_responses)
+ ├── userId: FK→User, type: QuestionnaireType (PHQ9|GAD7|OCIR|DASS21)
+ ├── answers: Json, score: Int, severityLabel, subscores?: Json
+ └── createdAt
+
+ScreeningSignal (screening_signals)          ← derived signals only, deleted after 30 days
+ ├── userId: FK→User, modality: ScreeningModality (FACIAL|VOICE|TEXT)
+ ├── payload: Json   (numbers/labels; never image, audio, transcript or text)
+ └── createdAt
+
+RiskAssessment (risk_assessments)            ← rule-based risk indicator, not a diagnosis
+ ├── userId: FK→User
+ ├── depressionRisk?, anxietyRisk?, stressRisk?, ocdRisk?: Int (0–100; null = no relevant input)
+ ├── crisisFlag: Boolean, confidence: "high"|"low", inputsUsed: String[]
+ ├── breakdown: Json (per-condition, per-source contributions, recommendations)
+ └── computedAt
+
 Notification (notifications)
  ├── userId: String (FK-like, but no relation constraint)
  ├── title, message, type
@@ -432,6 +449,10 @@ export class AdminController { ... }
 | Patient reports | ❌ | ✅ | ❌ | ❌ |
 | All reports | ❌ | ❌ | ❌ | ✅ |
 | My notifications | ✅ | ✅ | ❌ | ✅ |
+| Questionnaires: submit / own history | ✅ | ❌ | ❌ | ❌ |
+| Questionnaires: a patient's history | ❌ | ✅ (linked) | ❌ | ❌ |
+| Screening: analyze / assess / own history | ✅ | ❌ | ❌ | ❌ |
+| Screening: a patient's history | ❌ | ✅ (linked) | ❌ | ❌ |
 
 ---
 
@@ -626,14 +647,20 @@ Standardized self-report screening instruments (PHQ-9, GAD-7, OCI-R, DASS-21), s
 
 #### `ScreeningModule` — `/screening`
 
-Multimodal screening inputs. **All models are pretrained and used for inference only** (nothing is trained or fine-tuned); outputs are language/voice signals for the rule-based fusion layer — a screening result, not a diagnosis. Nothing is persisted here: typed text, transcripts and audio are returned to the caller and never stored.
+Multimodal screening inputs and the rule-based fusion layer. **All models are pretrained and used for inference only** (nothing is trained or fine-tuned); outputs are a *risk indicator* / screening result, not a diagnosis. The raw input (typed text, transcript, audio, image) is returned to the caller and **never stored**; only *derived* signals (numbers and labels) are kept in `ScreeningSignal` for 30 days so fusion can combine whichever modes the user has provided. The exact weighting scheme, caps, windows, limitations and references are in `FUSION_METHODOLOGY.md`.
 
 | Method | Path | Guard | Description |
 |---|---|---|---|
 | POST | `/screening/analyze-text` | JWT + PATIENT | Body `{text}` (3–5000 chars) → `{available, reason?, sentiment, emotionalTone, depressionLanguageScore, anxietyLanguageScore, stressLanguageScore, unavailableSignals, crisisFlag, crisisSupport?, models, note}` |
 | POST | `/screening/analyze-voice` | JWT + PATIENT | Body `{audio: base64, language?}` (up to ~10 MB decoded, 120 s) → forwarded to the ML service (Whisper) → `{transcript, duration, language, languageProbability, speakingRate, pauseCount, textAnalysis, models, note}` |
+| POST | `/screening/analyze-face` | JWT + PATIENT | Body `{image: base64}` (≤ 5 MB decoded) → forwarded to the ML service (MediaPipe + DeepFace) → `{emotion, emotionScores, eyeContact, blinkRate (null), headPose, models, note}`; stores the facial signal |
+| POST | `/screening/assess` | JWT + PATIENT | Fuses the user's recent questionnaires (windows: PHQ-9/GAD-7 14 d, DASS-21 7 d, OCI-R 30 d) and stored signals (24 h) → persists a `RiskAssessment` → `{id, depressionRisk, anxietyRisk, stressRisk, ocdRisk, crisisFlag, confidence, inputsUsed, computedAt, breakdown, disclaimer}`. A risk is `null` when no relevant input exists. 422 if there is nothing to assess and no crisis flag. |
+| GET | `/screening/history` | JWT + PATIENT | Own past assessments, **oldest first** (for the progress chart) |
+| GET | `/screening/history/:userId` | JWT + THERAPIST | A patient's assessments; requires a CONFIRMED/COMPLETED appointment with them (shared `assertTherapistPatientLink`), else 403 |
 
 - **Text models (Hugging Face Inference Providers, via `router.huggingface.co/hf-inference/models/...`):** emotion `j-hartmann/emotion-english-distilroberta-base`, sentiment `cardiffnlp/twitter-roberta-base-sentiment-latest`, and depression/anxiety/stress *language signals* from zero-shot NLI `MoritzLaurer/deberta-v3-base-zeroshot-v2.0` (0–1 scores; multi-label hypotheses such as "This person is feeling anxious, worried, or afraid."). Model ids are configurable (`HF_EMOTION_MODEL`, `HF_SENTIMENT_MODEL`, `HF_ZEROSHOT_MODEL`); the final choice is to be justified by the item-15 evaluation.
+- **Fusion (rule-based, not a trained model):** per condition, `risk = Σ wᵢ·scoreᵢ / Σ wᵢ` over the sources present with weights questionnaire 0.70, text 0.20, facial 0.10 (renormalized, so missing inputs cost nothing). Questionnaire totals are mapped to 0–100 piecewise-linearly across their published severity bands. Without a validated questionnaire a risk is **capped at 60** and marked low-confidence; "book a therapist" is only recommended for questionnaire-backed risks. **Voice timing, eye contact and head pose are recorded but not scored.** `crisisFlag` comes from PHQ-9 item 9 or crisis keywords in analyzed text/speech and always produces an urgent helpline recommendation.
+- **Storage/retention:** `ScreeningSignal` holds derived payloads only (no image/audio/transcript/text) and a daily cron (`03:00`) deletes rows older than 30 days. `RiskAssessment` rows are kept for the history view.
 - **Failures are explicit, never faked:** a failed model call yields `null` for that signal and is listed in `unavailableSignals`; if every model fails, `available: false, reason: "model_unavailable"`.
 - **English only (known limitation, scoping decision):** the text models are English-only. Voice input passes Whisper's *detected* language; anything other than `en` is transcribed but **not emotion-scored** (`available: false, reason: "non_english"`). Typed text uses a script check (non-Latin scripts are skipped); Roman-script non-English text such as Roman Urdu cannot be detected and is scored as English. The language is never forced.
 - **Crisis safety net:** every analyzed text/transcript goes through the shared keyword check (`src/common/crisis.ts`, same list as journal and chatbot), independent of language and model availability. A hit sets `crisisFlag`, adds Umang helpline text and creates a `CRISIS_DETECTED` notification.
@@ -1199,6 +1226,10 @@ npm run dev                  # starts on http://localhost:8001
 ```
 
 Swagger docs: `http://localhost:8001/api/docs`
+
+### Database note (Neon)
+
+The Neon database contains a table `playing_with_neon` (Neon's sample table, not part of this schema). `npx prisma db push` therefore refuses to run without `--accept-data-loss`, because it wants to drop that table. **Do not pass that flag blindly.** Either drop the sample table yourself first, or apply only the additive changes: `prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --script`, remove the `DROP TABLE "playing_with_neon"` line, then `prisma db execute --schema prisma/schema.prisma --file <script>`. This is how the screening tables were added.
 
 ### Frontend
 
