@@ -1,0 +1,65 @@
+@startuml
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam ParticipantBackgroundColor #EEF3FB
+skinparam ParticipantBorderColor #333333
+skinparam ArrowColor #333333
+autonumber
+
+title BrainHealth - Sequence Diagram: Multimodal Screening and Risk Indicator
+
+actor Patient
+participant "Mobile App" as App
+participant "ScreeningController" as Ctrl
+participant "ScreeningService" as Scr
+participant "MlServiceClient" as MLC
+participant "ML Service\n(FastAPI)" as ML
+participant "TextAnalysisService" as TA
+participant "Hugging Face API" as HF
+participant "SignalService" as Sig
+participant "AssessmentService" as Ass
+participant "FusionService" as Fus
+database "PostgreSQL" as DB
+
+== Face capture ==
+Patient -> App : Take face photo
+App -> Ctrl : POST /screening/analyze-face
+Ctrl -> Scr : analyzeFace(userId, image)
+Scr -> MLC : analyzeFace(image)
+MLC -> ML : POST /analyze-face (internal key)
+ML -> ML : DeepFace emotion + MediaPipe landmarks
+ML --> MLC : face result
+Scr -> Sig : saveFacial(userId, result)
+Sig -> DB : insert ScreeningSignal (FACIAL)
+Ctrl --> App : face result
+
+== Voice sample ==
+Patient -> App : Record voice
+App -> Ctrl : POST /screening/analyze-voice
+Ctrl -> Scr : analyzeVoice(userId, audio)
+Scr -> MLC : analyzeVoice(audio)
+MLC -> ML : POST /analyze-voice (internal key)
+ML -> ML : Whisper transcription + speech features
+ML --> MLC : transcript, language, features
+Scr -> TA : analyze(userId, transcript, language)
+TA -> HF : emotion / sentiment models
+HF --> TA : scores
+Scr -> Sig : saveVoice() and saveText(source = voice)
+Sig -> DB : insert ScreeningSignals (VOICE, TEXT)
+Ctrl --> App : transcript and analysis
+
+== Generate screening result ==
+Patient -> App : View my result
+App -> Ctrl : POST /screening/assess
+Ctrl -> Ass : assess(userId)
+Ass -> DB : recent QuestionnaireResponses
+Ass -> Sig : getRecent(userId, since)
+Sig -> DB : recent ScreeningSignals
+Ass -> Fus : computeRiskIndicator(inputs)
+Fus -> Fus : apply weights, caps and rules
+Fus --> Ass : risks, crisisFlag, confidence, breakdown
+Ass -> DB : insert RiskAssessment
+Ctrl --> App : risk indicator
+App --> Patient : show result with disclaimer\n(screening result, not a diagnosis)
+@enduml

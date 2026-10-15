@@ -1,0 +1,25 @@
+@startuml BrainHealth_Simple_Flow
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 14
+skinparam shadowing false
+skinparam roundCorner 0
+skinparam ArrowColor #333333
+skinparam ActivityBorderColor #333333
+skinparam ActivityBackgroundColor #EEF3FB
+
+start
+:User opens BrainHealth app;
+:Sign up / Sign in;
+:Backend verifies user and issues secure token;
+:Patient dashboard opens;
+:Complete clinical questionnaire;
+:Capture face photo;
+:Record voice sample;
+:Write journal entry / chat with AI;
+:AI models analyse face, voice and text;
+:Inputs and results saved in database;
+:Fusion layer calculates risk indicator;
+:Patient views screening result and progress;
+:Therapist receives crisis alerts and follows up;
+stop
+@enduml

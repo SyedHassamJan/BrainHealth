@@ -1,0 +1,229 @@
+@startuml
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam linetype ortho
+skinparam ArrowColor #444444
+skinparam ClassBorderColor #333333
+skinparam ClassBackgroundColor #EEF3FB
+skinparam ClassHeaderBackgroundColor #D9E2F3
+hide circle
+hide methods
+
+title BrainHealth - Entity Relationship Diagram (PostgreSQL / Prisma)
+
+entity "User" as User {
+  * id : UUID <<PK>>
+  --
+  * email : String <<unique>>
+  * name : String
+  password : String (Argon2 hash)
+  hashedRefreshToken : String
+  * role : Role
+  profileImage : String
+  phone : String
+  * isActive : Boolean
+  * createdAt : DateTime
+  * updatedAt : DateTime
+}
+
+entity "PatientProfile" as PatientProfile {
+  * id : UUID <<PK>>
+  --
+  * userId : UUID <<FK, unique>>
+  dateOfBirth : DateTime
+  gender : String
+  emergencyContact : String
+  conditions : String[]
+}
+
+entity "TherapistProfile" as TherapistProfile {
+  * id : UUID <<PK>>
+  --
+  * userId : UUID <<FK, unique>>
+  bio : String
+  specializations : String[]
+  qualifications : String[]
+  experienceYears : Int
+  consultationFee : Float
+  availableDays : String[]
+  rating : Float
+  totalReviews : Int
+  * isVerified : Boolean
+}
+
+entity "TherapistReview" as TherapistReview {
+  * id : UUID <<PK>>
+  --
+  * therapistProfileId : UUID <<FK>>
+  * patientId : UUID
+  * rating : Int
+  comment : String
+}
+
+entity "GuardianLink" as GuardianLink {
+  * id : UUID <<PK>>
+  --
+  * patientId : UUID <<FK, unique>>
+  * guardianEmail : String
+  guardianName : String
+  relationship : String
+  * isConfirmed : Boolean
+}
+
+entity "Appointment" as Appointment {
+  * id : UUID <<PK>>
+  --
+  * patientId : UUID <<FK>>
+  * therapistId : UUID <<FK>>
+  * scheduledAt : DateTime
+  * duration : Int
+  * sessionType : SessionType
+  * status : AppointmentStatus
+  notes : String
+  therapistNotes : String
+  meetingLink : String
+}
+
+entity "JournalEntry" as JournalEntry {
+  * id : UUID <<PK>>
+  --
+  * userId : UUID <<FK>>
+  title : String
+  * content : String
+  detectedEmotion : EmotionLabel
+  emotionScore : Float
+  * isCrisis : Boolean
+  therapistComment : String
+  * isReviewed : Boolean
+}
+
+entity "MoodLog" as MoodLog {
+  * id : UUID <<PK>>
+  --
+  * userId : UUID <<FK>>
+  * mood : EmotionLabel
+  * intensity : Int
+  note : String
+  * loggedAt : DateTime
+}
+
+entity "ChatSession" as ChatSession {
+  * id : UUID <<PK>>
+  --
+  * userId : UUID <<FK>>
+  title : String
+  endedAt : DateTime
+}
+
+entity "ChatMessage" as ChatMessage {
+  * id : UUID <<PK>>
+  --
+  * sessionId : UUID <<FK>>
+  * role : String
+  * content : String
+  detectedEmotion : EmotionLabel
+  emotionScore : Float
+  * isCrisis : Boolean
+}
+
+entity "CbtExercise" as CbtExercise {
+  * id : UUID <<PK>>
+  --
+  * title : String
+  * description : String
+  * category : String
+  steps : String[]
+  duration : Int
+  * difficulty : String
+  * isActive : Boolean
+}
+
+entity "ExerciseCompletion" as ExerciseCompletion {
+  * id : UUID <<PK>>
+  --
+  * userId : UUID <<FK>>
+  * exerciseId : UUID <<FK>>
+  * completedAt : DateTime
+  feedback : String
+  rating : Int
+}
+
+entity "WeeklyReport" as WeeklyReport {
+  * id : UUID <<PK>>
+  --
+  * patientId : UUID <<FK>>
+  guardianId : UUID <<FK>>
+  * guardianEmail : String
+  * weekStartDate : DateTime
+  * weekEndDate : DateTime
+  dominantEmotion : EmotionLabel
+  averageMoodScore : Float
+  crisisEventsCount : Int
+  * status : ReportStatus
+}
+
+entity "Notification" as Notification {
+  * id : UUID <<PK>>
+  --
+  * userId : UUID
+  * title : String
+  * message : String
+  * type : String
+  * isRead : Boolean
+  relatedUserId : UUID
+}
+
+entity "QuestionnaireResponse" as QuestionnaireResponse {
+  * id : UUID <<PK>>
+  --
+  * userId : UUID <<FK>>
+  * type : QuestionnaireType
+  * answers : JSON
+  * score : Int
+  * severityLabel : String
+  subscores : JSON
+}
+
+entity "ScreeningSignal" as ScreeningSignal {
+  * id : UUID <<PK>>
+  --
+  * userId : UUID <<FK>>
+  * modality : ScreeningModality
+  * payload : JSON (derived values only)
+}
+
+entity "RiskAssessment" as RiskAssessment {
+  * id : UUID <<PK>>
+  --
+  * userId : UUID <<FK>>
+  depressionRisk : Int
+  anxietyRisk : Int
+  stressRisk : Int
+  ocdRisk : Int
+  * crisisFlag : Boolean
+  * confidence : String
+  * inputsUsed : String[]
+  * breakdown : JSON
+  * computedAt : DateTime
+}
+
+User ||--o| PatientProfile
+User ||--o| TherapistProfile
+TherapistProfile ||--o{ TherapistReview
+User ||--o| GuardianLink : patient
+User ||--o{ Appointment : as patient
+User ||--o{ Appointment : as therapist
+User ||--o{ JournalEntry
+User ||--o{ MoodLog
+User ||--o{ ChatSession
+ChatSession ||--o{ ChatMessage
+User ||--o{ ExerciseCompletion
+CbtExercise ||--o{ ExerciseCompletion
+User ||--o{ WeeklyReport : about patient
+User |o--o{ WeeklyReport : guardian
+User ||--o{ QuestionnaireResponse
+User ||--o{ ScreeningSignal
+User ||--o{ RiskAssessment
+User ||..o{ Notification
+@enduml

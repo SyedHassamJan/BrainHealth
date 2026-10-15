@@ -1,0 +1,18 @@
+@startuml
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam StateBackgroundColor #EEF3FB
+skinparam StateBorderColor #333333
+skinparam ArrowColor #333333
+
+title BrainHealth - State Diagram: Appointment
+
+[*] --> PENDING : Patient books appointment
+PENDING --> CONFIRMED : Therapist confirms
+PENDING --> CANCELLED : Patient or therapist cancels
+CONFIRMED --> COMPLETED : Therapist marks complete\n(adds therapist notes)
+CONFIRMED --> CANCELLED : Patient or therapist cancels
+COMPLETED --> [*]
+CANCELLED --> [*]
+@enduml

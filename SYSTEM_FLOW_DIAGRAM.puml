@@ -1,0 +1,99 @@
+@startuml BrainHealth_System_Flow
+title BrainHealth - System Flow Diagram (UML Activity Diagram)
+
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam ArrowColor #333333
+skinparam ActivityBorderColor #333333
+skinparam ActivityBackgroundColor #EEF3FB
+skinparam ActivityDiamondBackgroundColor #FFF6E0
+skinparam SwimlaneBorderColor #555555
+skinparam SwimlaneTitleFontStyle bold
+
+|#F7F9FC|Patient (Mobile / Web App)|
+start
+:Open BrainHealth app;
+:Sign up or sign in\n(email/password or Google on web);
+
+|#FFFFFF|Backend API (NestJS)|
+:Validate credentials\n(Argon2 password hash);
+:Issue JWT access + refresh tokens;
+:Check user role (RBAC);
+
+if (Role?) then (Patient)
+  |Patient (Mobile / Web App)|
+  :Open patient dashboard;
+else (Therapist / Guardian / Admin)
+  |#F4FBF6|Therapist (Web App)|
+  :Open role dashboard on the web app\n(therapists land on Notifications);
+  :View crisis alerts, linked patients'\nscreening history and sessions;
+  stop
+endif
+
+|Patient (Mobile / Web App)|
+:Choose an activity;
+
+split
+  :Complete questionnaire\n(PHQ-9 / GAD-7 / DASS-21 / OCI-R);
+  |Backend API (NestJS)|
+  :Score answers, assign severity band,\nset crisis flag (PHQ-9 item 9 > 0);
+split again
+  |Patient (Mobile / Web App)|
+  :Capture face photo;
+  |Backend API (NestJS)|
+  :Forward image to ML service;
+  |#FDF7F0|ML Service (FastAPI)|
+  :Analyse face with pretrained models\n(DeepFace emotion, MediaPipe landmarks);
+  |Backend API (NestJS)|
+  :Store face signal;
+split again
+  |Patient (Mobile / Web App)|
+  :Record voice sample;
+  |Backend API (NestJS)|
+  :Forward audio to ML service;
+  |ML Service (FastAPI)|
+  :Transcribe speech (Whisper);
+  |Backend API (NestJS)|
+  :Analyse transcript emotion/sentiment\n(Hugging Face API); store voice signal;
+split again
+  |Patient (Mobile / Web App)|
+  :Write journal entry or chat with AI;
+  |Backend API (NestJS)|
+  :Check text for crisis keywords;
+  :Detect emotion (Hugging Face API);
+  :Generate supportive reply (Groq LLM, chat only);
+split again
+  |Patient (Mobile / Web App)|
+  :Use self-help tools\n(mood check-in, CBT, breathing, sessions);
+  |Backend API (NestJS)|
+end split
+
+|#EEEEEE|Database (PostgreSQL)|
+:Save inputs and results;
+
+|Backend API (NestJS)|
+if (Crisis detected?) then (yes)
+  :Send CRISIS_DETECTED notice to patient\n(Umang helpline + book a session);
+  :Send CRISIS_ALERT to linked therapists\n(in-app + email);
+  |Therapist (Web App)|
+  :Receive alert and follow up\nwith the patient;
+  |Backend API (NestJS)|
+else (no)
+endif
+
+|Patient (Mobile / Web App)|
+if (Request screening result?) then (yes)
+  |Backend API (NestJS)|
+  :Collect recent questionnaires\nand face / voice / text signals;
+  :Rule-based fusion layer\ncombines inputs into risk indicator\n(depression, anxiety, stress, OCD);
+  |Database (PostgreSQL)|
+  :Save RiskAssessment to history;
+  |Patient (Mobile / Web App)|
+  :View screening result with disclaimer\n(risk indicator, not a diagnosis);
+  :View progress over time;
+else (no)
+endif
+
+stop
+@enduml

@@ -1,0 +1,86 @@
+@startuml
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam componentStyle uml2
+skinparam ArrowColor #444444
+skinparam NodeBorderColor #333333
+skinparam ComponentBorderColor #333333
+skinparam ComponentBackgroundColor #EEF3FB
+skinparam DatabaseBackgroundColor #F2F2F2
+skinparam CloudBackgroundColor #FDF7F0
+
+title BrainHealth - System Architecture (Component / Deployment Diagram)
+
+actor "Patient" as Patient
+actor "Therapist / Guardian / Admin" as Staff
+
+node "Client Tier" {
+  component "Mobile App\n(React Native, Expo)\nPatient only" as Mobile
+  component "Web App\n(Next.js, React)\nAll roles" as Web
+}
+
+node "Application Tier - Backend API (NestJS, port 8001)" as API {
+  component "Auth Module\n(JWT, Passport, Argon2, RBAC)" as Auth
+  component "User & Profile Module" as UserM
+  component "Journal Module" as Journal
+  component "Mood Module" as Mood
+  component "Chatbot Module" as Chat
+  component "CBT Module" as CBT
+  component "Appointment Module" as Appt
+  component "Therapist Module" as Ther
+  component "Questionnaire Module" as Quest
+  component "Screening Module\n(Text analysis, Signals,\nRule-based Fusion Layer)" as Screen
+  component "Notification Module\n(in-app + email alerts)" as Notif
+  component "Report Module" as Report
+  component "Admin Module" as Admin
+  component "Prisma ORM" as Prisma
+}
+
+node "ML Tier - ML Service (FastAPI, port 8002, internal only)" as MLS {
+  component "Face Analysis\n(DeepFace, MediaPipe)" as Face
+  component "Voice Analysis\n(Whisper)" as Voice
+}
+
+database "PostgreSQL Database\n(Neon cloud)" as DB
+
+cloud "External Services" {
+  component "Hugging Face\nInference API" as HF
+  component "Groq LLM API" as Groq
+  component "Google OAuth" as Google
+  component "SMTP Email Server" as SMTP
+  component "Push Notification\nService" as Push
+}
+
+Patient --> Mobile
+Patient --> Web
+Staff --> Web
+
+Mobile --> Auth : HTTPS / REST + JWT
+Web --> Auth : HTTPS / REST + JWT
+
+Auth --> Google : OAuth 2.0
+Journal --> HF : emotion detection
+Chat --> HF : emotion detection
+Chat --> Groq : AI replies
+Screen --> HF : text emotion / sentiment
+Screen --> Face : HTTP + internal key
+Screen --> Voice : HTTP + internal key
+Notif --> SMTP : crisis alert email
+Notif --> Push : mobile notifications
+
+Auth --> Prisma
+UserM --> Prisma
+Journal --> Prisma
+Mood --> Prisma
+Chat --> Prisma
+CBT --> Prisma
+Appt --> Prisma
+Ther --> Prisma
+Quest --> Prisma
+Screen --> Prisma
+Notif --> Prisma
+Report --> Prisma
+Admin --> Prisma
+Prisma --> DB : SQL
+@enduml

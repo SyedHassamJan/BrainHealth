@@ -1,0 +1,44 @@
+@startuml
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam ParticipantBackgroundColor #EEF3FB
+skinparam ParticipantBorderColor #333333
+skinparam ArrowColor #333333
+autonumber
+
+title BrainHealth - Sequence Diagram: Journal Entry with Crisis Alert
+
+actor Patient
+participant "Mobile / Web App" as App
+participant "JournalController" as Ctrl
+participant "JournalService" as JS
+participant "Hugging Face API" as HF
+participant "NotificationService" as NS
+database "PostgreSQL" as DB
+participant "SMTP Email Server" as Mail
+actor Therapist
+
+Patient -> App : Write journal entry
+App -> Ctrl : POST /journal
+Ctrl -> JS : create(userId, dto)
+JS -> JS : checkCrisis(text) - keyword check
+JS -> HF : detectEmotion(text)
+HF --> JS : emotion label and score
+JS -> DB : insert JournalEntry (emotion, isCrisis)
+alt crisis detected
+  JS -> NS : createNotification(patient, CRISIS_DETECTED)
+  NS -> DB : insert Notification (helpline + booking)
+  JS -> NS : notifyLinkedTherapistsOfCrisis(patientId, journal)
+  NS -> DB : find therapists linked by appointments
+  loop each linked therapist (no duplicate alert in time window)
+    NS -> DB : insert Notification (CRISIS_ALERT)
+    NS -> Mail : send alert email (no journal content shared)
+    Mail --> Therapist : crisis alert email
+  end
+end
+Ctrl --> App : saved entry with emotion
+App --> Patient : show entry (and support message if crisis)
+Therapist -> App : open Notifications page (web)
+App --> Therapist : CRISIS_ALERT shown with unread badge
+@enduml

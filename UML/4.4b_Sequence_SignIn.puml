@@ -1,0 +1,48 @@
+@startuml
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam ParticipantBackgroundColor #EEF3FB
+skinparam ParticipantBorderColor #333333
+skinparam ArrowColor #333333
+autonumber
+
+title BrainHealth - Sequence Diagram: Sign In and Token Refresh
+
+actor User
+participant "Mobile / Web App" as App
+participant "AuthController" as Ctrl
+participant "LocalStrategy" as Local
+participant "AuthService" as Auth
+database "PostgreSQL" as DB
+
+User -> App : Enter email and password
+App -> Ctrl : POST /auth/signin
+Ctrl -> Local : validate(email, password)
+Local -> Auth : validateLocalUser(email, password)
+Auth -> DB : find user by email
+DB --> Auth : user record
+Auth -> Auth : verify password (Argon2)
+alt valid credentials
+  Auth --> Local : user
+  Ctrl -> Auth : login(userId, name, role)
+  Auth -> Auth : generateTokens(userId, role)
+  Auth -> DB : save hashed refresh token
+  Auth --> Ctrl : access + refresh tokens, role
+  Ctrl --> App : 200 OK (tokens, user)
+  App -> App : store tokens securely
+  App --> User : open dashboard for role
+else invalid credentials
+  Auth --> Ctrl : UnauthorizedException
+  Ctrl --> App : 401 Unauthorized
+  App --> User : show error message
+end
+
+== Later: access token expires ==
+App -> Ctrl : POST /auth/refresh (refresh token)
+Ctrl -> Auth : validateRefreshToken(userId, token)
+Auth -> DB : compare with stored hash
+Auth -> Auth : refreshToken() - rotate tokens
+Auth -> DB : save new hashed refresh token
+Ctrl --> App : new access + refresh tokens
+@enduml

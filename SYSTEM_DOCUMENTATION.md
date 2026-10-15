@@ -52,7 +52,9 @@
 | 🔔 Notifications | In-app notifications for appointments, crisis events, reports |
 | 📧 Weekly Reports | Auto-generated weekly wellness reports emailed to guardians |
 | 🚨 Crisis Detection | Keyword-based crisis detection triggers notifications |
-| 🛡️ Admin Panel | User management, crisis dashboard, therapist verification |
+| 🛡️ Admin Panel | User management, crisis dashboard, therapist verification (CV + photo review on the web) |
+| 🩺 Therapist onboarding | Therapists sign up, upload a CV and photo; an admin approves before patients can see them |
+| 💬 WhatsApp contact | Approved therapists list a WhatsApp number; the mobile Care screen opens a chat with them |
 
 ---
 
@@ -172,6 +174,8 @@ Database: **PostgreSQL** via **Prisma ORM**. Schema file: `backend/prisma/schema
 | `SessionType` | `ONLINE`, `IN_PERSON` |
 | `EmotionLabel` | `joy`, `sadness`, `anger`, `fear`, `disgust`, `surprise`, `neutral` |
 | `ReportStatus` | `GENERATED`, `SENT` |
+| `VerificationStatus` | `NOT_SUBMITTED`, `PENDING`, `APPROVED`, `REJECTED` (therapist application; `APPROVED` ⇔ `isVerified`) |
+| `TherapistDocumentKind` | `CV`, `PHOTO` |
 
 ### Core Models & Relationships
 
@@ -210,6 +214,8 @@ MoodLog (mood_logs)
  ├── mood: EmotionLabel
  ├── intensity: Int (1–10)
  ├── note?
+ ├── isCrisis: Boolean (note matched the shared crisis check)
+ ├── detectedEmotion?: EmotionLabel, emotionScore?: Float (tone of the note from the emotion model; null if no note or the model was unavailable; never replaces `mood`)
  └── loggedAt
 
 ChatSession (chat_sessions)
@@ -253,6 +259,27 @@ WeeklyReport (weekly_reports)
  ├── totalChatSessions, exercisesCompleted, appointmentsHeld
  ├── therapistSummary?, status: ReportStatus
  └── sentAt?
+
+TherapistProfile (therapist_profiles) — application fields
+ ├── whatsappNumber?: String (international digits only, e.g. 923001234567)
+ ├── verificationStatus: VerificationStatus (default NOT_SUBMITTED)
+ ├── submittedAt?, reviewedAt?, reviewNote? (admin's rejection reason; never in public responses)
+ └── 1:M→TherapistDocument
+
+TherapistConnection (therapist_connections)   ← a patient's link to a therapist outside a booking
+ ├── patientId, therapistId: FK→User (cascade), UNIQUE(patientId, therapistId)
+ ├── contactedAt?: tapped "Chat on WhatsApp" (therapist sees the name only; grants NO access)
+ ├── sharedAt?: patient chose to share records (grants read access, like a confirmed appointment; null = not shared)
+ └── createdAt, updatedAt
+
+User.onboardingCompletedAt?: DateTime          ← mobile guided tour finished or skipped (shown once)
+
+TherapistDocument (therapist_documents)       ← uploaded files, stored IN the database
+ ├── therapistProfileId: FK→TherapistProfile (cascade delete)
+ ├── kind: TherapistDocumentKind (CV | PHOTO), UNIQUE(therapistProfileId, kind)
+ ├── fileName, mimeType (sniffed from the bytes), size
+ ├── data: Bytes (never selected in list queries)
+ └── createdAt
 
 TherapistReview (therapist_reviews)
  ├── therapistProfileId: FK→TherapistProfile
@@ -330,6 +357,7 @@ Authentication uses **4 Passport strategies** + **dual JWT tokens**:
 | Strategy | Guard | Trigger | Purpose |
 |---|---|---|---|
 | `LocalStrategy` | `LocalAuthGuard` | `POST /auth/signin` | Validates email + password |
+POST /auth/admin/signin    → Admin login page only: same body as /auth/signin, but 403 unless the account is ADMIN. /auth/signin and Google sign-in refuse ADMIN accounts (403 / redirect to /admin/login). Web page: /admin/login
 | `JwtStrategy` | `JwtAuthGuard` | Any protected endpoint | Validates access token from `Authorization: Bearer <token>` |
 | `RefreshStrategy` | `RefreshAuthGuard` | `POST /auth/refresh` | Validates the refresh token sent in the JSON **body** field `refresh` (not a Bearer header), checks Argon2 hash against DB |
 | `GoogleStrategy` | `GoogleAuthGuard` | `GET /auth/google/login` + callback | Google OAuth2 PKCE flow |
@@ -344,7 +372,7 @@ Authentication uses **4 Passport strategies** + **dual JWT tokens**:
 #### Auth Endpoints
 
 ```
-POST /auth/signup          → Register new user (returns user data, no tokens)
+POST /auth/signup          → Register new user (returns user data, no tokens). Optional `role`: PATIENT (default) or THERAPIST only; a THERAPIST gets an unverified TherapistProfile. The email must pass `assertRealisticEmail` (see §5.5)
 POST /auth/signin          → Login with email+password → { id, name, role, accessToken, refreshToken }
 POST /auth/refresh         → Rotate tokens using refresh token
 POST /auth/signout         → Invalidate refresh token (JWT-protected)
@@ -479,7 +507,8 @@ export class AdminController { ... }
 | GET | `/user/profile` | JWT | Get own full profile (includes patientProfile, therapistProfile, guardianLink) |
 | PATCH | `/user/profile` | JWT | Update profile (uses Prisma `$transaction` to upsert sub-profiles) |
 | POST | `/user/guardian` | JWT + PATIENT | Set guardian link |
-| GET | `/user/patients` | JWT + THERAPIST | Get patients linked via CONFIRMED/COMPLETED appointments |
+| GET | `/user/patients` | JWT + THERAPIST | The therapist's patients: `{id, name, access, viaAppointment, sharedAt, contactedAt, lastSessionAt}` plus `email`/`profileImage`/`patientProfile` only when `access` is true. `access` = CONFIRMED/COMPLETED appointment or the patient shares records; patients who only tapped WhatsApp are listed with `access: false` and their name only |
+| POST | `/user/onboarding/complete` | JWT | Marks the mobile guided tour finished/skipped (`onboardingCompletedAt`), so it is not shown again |
 | GET | `/user/all` | JWT + ADMIN | Get all users |
 
 **Profile Update Transaction:** `updateProfile` uses a Prisma `$transaction` to atomically update the base `User` record and upsert the role-specific sub-profile (`PatientProfile` or `TherapistProfile`) in a single DB transaction.
@@ -493,7 +522,20 @@ export class AdminController { ... }
 | GET | `/therapist` | None (public) | List verified therapists (filter by `?specialization=`) |
 | GET | `/therapist/:id` | None (public) | Get therapist profile + reviews |
 | POST | `/therapist/review/:therapistProfileId` | JWT + PATIENT | Submit review (must have completed appointment first) |
-| PATCH | `/therapist/verify/:userId` | JWT + ADMIN | Mark therapist as verified |
+| PATCH | `/therapist/verify/:userId` | JWT + ADMIN | Mark therapist as verified (also sets `verificationStatus: APPROVED`; prefer the application review below) |
+| GET | `/therapist/:id/photo` | None (public) | Photo of an **approved** therapist only (404 otherwise) |
+| GET | `/therapist/connections/me` | JWT + PATIENT | The patient's connections: `{therapistProfileId, name, specializations, photoUrl, contactedAt, sharedAt}` |
+| POST | `/therapist/:id/contact` | JWT + PATIENT | Records a "Chat on WhatsApp" tap (`:id` = profile id, approved therapists only). Notifies the therapist the first time (`PATIENT_CONTACT`). Grants **no** access to records |
+| PUT | `/therapist/:id/share` | JWT + PATIENT | Body `{share: boolean}`: the patient shares (or stops sharing) their journal, check-ins, screening, questionnaires and reports with this therapist. Turning it on notifies them (`RECORDS_SHARED`) |
+| GET | `/therapist/application/me` | JWT + THERAPIST | Own application: profile fields, status, review note, document metadata |
+| PUT | `/therapist/application` | JWT + THERAPIST | Submit / resubmit: `{bio, specializations[], qualifications[], experienceYears, consultationFee?, whatsappNumber, cv?, photo?}`; files are `{fileName, data: base64}` (CV: PDF/JPG/PNG ≤ 5 MB, photo: JPG/PNG ≤ 2 MB, type sniffed from the bytes). CV and photo required on first submission. Sets `PENDING`, `isVerified: false`, notifies admins (`THERAPIST_APPLICATION`). 409 if already approved. Body limit 15 MB |
+| GET | `/admin/therapist-applications` | JWT + ADMIN | List applications (`?status=PENDING\|APPROVED\|REJECTED\|NOT_SUBMITTED`; default: all submitted) |
+| GET | `/admin/therapist-applications/:userId` | JWT + ADMIN | One application with user details and document metadata |
+| GET | `/admin/therapist-applications/documents/:documentId` | JWT + ADMIN | Streams the CV or photo (inline, `no-store`) |
+| PATCH | `/admin/therapist-applications/:userId/approve` | JWT + ADMIN | `APPROVED` + `isVerified: true`; notifies the therapist (`THERAPIST_APPROVED`) |
+| PATCH | `/admin/therapist-applications/:userId/reject` | JWT + ADMIN | Body `{reason}` (5–1000 chars) → `REJECTED`, `isVerified: false`, reason stored and sent to the therapist (`THERAPIST_REJECTED`). Also used to revoke an approval |
+
+**Public responses:** `GET /therapist` and `GET /therapist/:id` return approved therapists only, include `whatsappNumber` and `photoUrl` (a path such as `/therapist/<id>/photo`, or null), and omit `reviewNote`, `submittedAt`, `reviewedAt`. Document bytes are never included.
 
 **Review guard logic:** Before creating a review, `TherapistService.submitReview()` queries for a `COMPLETED` appointment between the patient and therapist. Throws `BadRequestException` if none found.
 
@@ -505,7 +547,7 @@ export class AdminController { ... }
 
 | Method | Path | Guard | Description |
 |---|---|---|---|
-| POST | `/appointment` | JWT + PATIENT | Book appointment (status: PENDING) |
+| POST | `/appointment` | JWT + PATIENT | Book appointment (status: PENDING). The therapist must be an **approved**, active therapist, else 404: a confirmed booking links them to the patient's records, so it must not bypass admin review |
 | GET | `/appointment/my` | JWT | Get appointments (role-aware: therapist sees theirs, patient sees theirs) |
 | PATCH | `/appointment/:id/confirm` | JWT + THERAPIST | Confirm → CONFIRMED; notifies patient |
 | PATCH | `/appointment/:id/cancel` | JWT | Cancel → CANCELLED; either party; notifies the other |
@@ -524,8 +566,8 @@ export class AdminController { ... }
 | GET | `/journal/:id` | JWT | Get single entry (ownership-verified with `findFirst({where: {id, userId}})`) |
 | PATCH | `/journal/:id` | JWT | Update own entry |
 | DELETE | `/journal/:id` | JWT | Delete own entry |
-| GET | `/journal/patient/:patientId` | JWT + THERAPIST | Read a patient's entries (paginated) |
-| PATCH | `/journal/:id/comment` | JWT + THERAPIST | Add therapist comment, mark `isReviewed: true` |
+| GET | `/journal/patient/:patientId` | JWT + THERAPIST | Read a linked patient's entries (paginated); 403 if not linked |
+| PATCH | `/journal/:id/comment` | JWT + THERAPIST | Add therapist comment to a linked patient's entry, mark `isReviewed: true`; 403 if not linked |
 
 **Emotion detection flow (on journal create):**
 1. `JournalService.detectEmotion(content)` — calls HuggingFace `emotion-english-distilroberta-base`.
@@ -542,10 +584,10 @@ export class AdminController { ... }
 
 | Method | Path | Guard | Description |
 |---|---|---|---|
-| POST | `/mood` | JWT + PATIENT | Log mood (`mood: EmotionLabel`, `intensity: 1–10`, `note?`) |
+| POST | `/mood` | JWT + PATIENT | Log mood (`mood: EmotionLabel`, `intensity: 1–10`, `note?`). The note's tone is read by the emotion model (`detectedEmotion`/`emotionScore`, null on failure, shown beside the chosen mood, never replacing it). The note goes through the shared crisis check whatever mood is picked; on a hit the log is saved with `isCrisis: true`, the response adds `crisisSupport` (helpline text), and the patient (`CRISIS_DETECTED`) and linked therapists (`CRISIS_ALERT`, "a mood check-in") are notified |
 | GET | `/mood/my` | JWT | Get own logs (optional `?from=&to=` date filter) |
 | GET | `/mood/insights` | JWT | 7-day aggregated insights |
-| GET | `/mood/patient/:patientId` | JWT + THERAPIST | View a patient's logs |
+| GET | `/mood/patient/:patientId` | JWT + THERAPIST | View a linked patient's logs (incl. note tone and crisis flag); 403 if not linked |
 
 **Insights response shape:**
 ```json
@@ -604,7 +646,9 @@ export class AdminController { ... }
 |---|---|---|---|
 | GET | `/report/my` | JWT | Get own weekly reports (patients) |
 | GET | `/report/all` | JWT + ADMIN | Get all reports |
-| GET | `/report/patient/:patientId` | JWT + THERAPIST | Get a patient's reports |
+| GET | `/report/patient/:patientId` | JWT + THERAPIST | Get a linked patient's reports; 403 if not linked |
+
+**Therapist ↔ patient link (`src/common/patient-access.ts`).** A therapist may read a patient's records and receives their crisis alerts when they share a CONFIRMED/COMPLETED appointment **or** the patient shares records with them (`TherapistConnection.sharedAt`). A WhatsApp tap alone never grants access. `isTherapistLinked` / `assertTherapistPatientLink` / `linkedTherapistIds` are the single source of this rule for journal, mood, reports, questionnaires, screening and crisis alerts. (Before 2026-10-09 the journal, mood and report patient endpoints and the journal comment endpoint had no link check.)
 
 **Cron Job (`@Cron('0 0 * * 0')` — every Sunday midnight):**
 1. Find all active patients who have a `GuardianLink`.
@@ -629,7 +673,7 @@ export class AdminController { ... }
 | GET | `/admin/users` | All users (filter `?role=&isActive=`) |
 | GET | `/admin/dashboard` | Platform stats: total users, patients, therapists, sessions, journals, crisis events, appointments |
 | PATCH | `/admin/user/:id/deactivate` | Soft-delete: sets `isActive: false` |
-| GET | `/admin/crisis` | All crisis journals + crisis chat messages |
+| GET | `/admin/crisis` | All crisis journals, crisis chat messages and crisis mood check-ins (`crisisMoodLogs`) |
 
 ---
 
@@ -678,8 +722,12 @@ Multimodal screening inputs and the rule-based fusion layer. **All models are pr
 | PATCH | `/notification/:id/read` | JWT | Mark notification read (scoped to user) |
 
 **Notification types created by the system:**
-- `CRISIS_DETECTED` — journal, chatbot, screening text/speech or PHQ-9 item 9 crisis (to the patient)
+- `CRISIS_DETECTED` — journal, chatbot, mood check-in note, screening text/speech or PHQ-9 item 9 crisis (to the patient)
 - `CRISIS_ALERT` — sent to each **linked therapist** (a CONFIRMED/COMPLETED appointment with the patient) when the patient triggers a crisis flag; names the patient and the kind of input, never the content; at most one per patient per therapist every 6 hours; carries `relatedUserId` = the patient. The therapist is also **emailed** (same Nodemailer/`MAIL_*` settings as the weekly reports, via `MailService`): fire-and-forget so a slow or broken mail server never delays or fails the patient's request; the subject has no patient name; the body names the patient and the kind of input but never the content, links to the web `/notifications` page and shows the Umang helpline; names are HTML-escaped. Set `CRISIS_EMAIL_ALERTS=false` to switch email off (in-app alerts continue)
+- `PATIENT_CONTACT` — to a therapist the first time a patient taps "Chat on WhatsApp" (`relatedUserId` = the patient)
+- `RECORDS_SHARED` — to a therapist when a patient turns on sharing
+- `THERAPIST_APPLICATION` — to every active admin when a therapist submits (`relatedUserId` = the therapist)
+- `THERAPIST_APPROVED` / `THERAPIST_REJECTED` — to the therapist after review (rejection includes the reason)
 - `APPOINTMENT_CONFIRMED` — when therapist confirms
 - `APPOINTMENT_CANCELLED` — when either party cancels
 - `REPORT_SENT` — when weekly email is dispatched
@@ -706,6 +754,14 @@ new ValidationPipe({
   forbidNonWhitelisted: true, // throw 400 if unknown properties sent
 })
 ```
+
+#### Crisis keywords (`src/common/crisis.ts`)
+
+One shared check for journal, chatbot, mood notes and screening text: plain phrases for self-harm **and harm to others** (`kill someone`, `hurt somebody`, …) plus word-boundary patterns for any target pronoun and common misspellings (`kil(l)(s) you/him/her/them/me/myself`, `hurt you/them`, `kys`), and threats of sexual or physical violence (`rape/stab/shoot/strangle/choke/murder <someone>`, `beat <someone> up`, `I will/gonna rape`). Abuse without a threat ("fuck you") is not a crisis; it shows up as the note's tone. "kms" is deliberately excluded (kilometres). Still keyword matching: unseen phrasing or heavy misspelling can be missed.
+
+#### Email check (`src/common/email-check.ts`)
+
+`assertRealisticEmail()` runs on sign-up and on the guardian link. Prototype level (it does not prove ownership; that needs an emailed code): rejects domains containing adult/abusive words (e.g. `sex.com`, which has a mail server), known throwaway inboxes, and domains with no MX record or a null MX (e.g. `didy.com`, `example.com`). A DNS failure other than "no mail server" (offline, timeout) allows the address so sign-up never breaks on a network blip.
 
 #### Prisma Service (`src/prisma/`)
 
@@ -779,6 +835,9 @@ brainhealth-frontend/src/
  │   │   ├── layout.tsx        AuthGuard + Navbar wrapper
  │   │   ├── journal/          Journal list + new + detail + edit pages
  │   │   ├── notifications/    Notification list (therapists see patient crisis alerts here)
+│   │   ├── therapist/application/  Therapist: upload CV + photo, profile, WhatsApp; see review status
+│   │   ├── admin/therapists/ Admin: review applications (photo, profile, inline CV), approve / reject
+│   │   ├── therapist/patients/ Therapist: patients (can see records / contacted on WhatsApp) and their journal, check-ins, screening, questionnaires, weekly reports
  │   │   └── settings/         Profile settings page
  │   └── api/                  Next.js API routes (if any)
  │
@@ -1240,8 +1299,8 @@ The Neon database contains a table `playing_with_neon` (Neon's sample table, not
 ### Known issues and gotchas
 
 - **Invalid AI keys silently degrade features.** `HUGGINGFACE_API_KEY` and the old `CLAUDE_API_KEY` were once unfilled placeholders and the graceful fallbacks hid it (emotion always "neutral"; chat always the canned line). Check the backend log for `Groq chat error` / `HuggingFace API error`.
-- **Email credentials were placeholders.** `MAIL_USER` / `MAIL_PASS` in `.env` were unfilled ("your..."); Gmail rejects the login (`535 BadCredentials`), so **no email has ever been sent**, including the weekly guardian reports. Use a Gmail app password (Google Account > Security > 2-Step Verification > App passwords). Email code paths are tested with a local SMTP sink; only real delivery is unverified.
-- **The weekly report email does not HTML-escape names** (`patientName`, `guardianName` are user-controlled and interpolated straight into the HTML). The therapist alert email escapes them via `escapeHtml`; the report should too.
+- **Email credentials are now set and verified.** `MAIL_USER` / `MAIL_PASS` in `.env` hold a real Gmail app password (Google Account > Security > 2-Step Verification > App passwords); a live test email was sent and accepted for delivery, confirming SMTP login works. (Historically these were unfilled placeholders and Gmail rejected the login with `535 BadCredentials`, so no email was ever sent — that is fixed.)
+- **The weekly report email now HTML-escapes names.** `patientName`, `guardianName`, the week range and the dominant emotion are escaped via `escapeHtml` (they are user-controlled and were previously interpolated straight into the HTML), and the subject line has line breaks stripped to prevent header injection. Matches the pattern already used by the therapist crisis alert email. Covered by `report.service.spec.ts`.
 - **Signup cannot create therapists or guardians.** `CreateUserDto` has no `role`, and `forbidNonWhitelisted` rejects extra fields, so every signup is a PATIENT (the web app's Patient/Therapist selector is not sent). Other roles exist only if set directly in the database.
 - **`PATCH /user/profile`** returns only the base user fields (not the sub-profile); read `/user/profile` for those.
 - **Nested DTOs need `@ValidateNested()`.** `UpdateProfileDto`'s `patientProfile`/`therapistProfile` lacked it, so nothing inside them was validated: bad dates reached Prisma (500) and unknown fields (e.g. `isVerified`, `userId`) were spread into the database write. Fixed and covered by tests through the real `ValidationPipe`; any new nested DTO must do the same.

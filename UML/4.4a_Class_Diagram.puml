@@ -1,0 +1,172 @@
+@startuml
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam ArrowColor #444444
+skinparam ClassBorderColor #333333
+skinparam ClassBackgroundColor #EEF3FB
+skinparam ClassHeaderBackgroundColor #D9E2F3
+skinparam packageStyle rectangle
+
+title BrainHealth - Class Diagram (Backend Design Model)
+
+package "Authentication" {
+  abstract class PassportStrategy <<framework>> {
+    + validate(...)
+  }
+  class LocalStrategy
+  class JwtStrategy
+  class RefreshTokenStrategy
+  class GoogleStrategy
+
+  abstract class AuthGuard <<framework>> {
+    + canActivate(context) : boolean
+  }
+  class LocalAuthGuard
+  class JwtAuthGuard
+  class RefreshAuthGuard
+  class GoogleAuthGuard
+  class RolesGuard {
+    - reflector : Reflector
+    + canActivate(context) : boolean
+  }
+
+  class AuthController {
+    + signup(dto)
+    + signin(req)
+    + refresh(req)
+    + googleLogin()
+    + googleCallback(req, res)
+    + signout(req)
+  }
+  class AuthService {
+    + registerUser(dto)
+    + validateLocalUser(email, password)
+    + login(userId, name, role)
+    + generateTokens(userId, role)
+    + validateJwtUser(userId)
+    + validateRefreshToken(userId, token)
+    + refreshToken(userId, name, role)
+    + validateGoogleUser(googleUser)
+    + signOut(userId)
+  }
+}
+
+package "Patient Features" {
+  class JournalService {
+    + create(userId, dto)
+    + getMyEntries(userId, page, limit)
+    + getOne(id, userId)
+    + update(id, userId, dto)
+    + delete(id, userId)
+    + getPatientEntries(patientId)
+    + addTherapistComment(...)
+    + detectEmotion(text)
+    + checkCrisis(text) : boolean
+  }
+  class ChatbotService {
+    + startSession(userId)
+    + getMySessions(userId)
+    + getSession(sessionId, userId)
+    + deleteSession(sessionId, userId)
+    + sendMessage(userId, dto)
+  }
+  class MoodService {
+    + create(userId, dto)
+    + getMyLogs(userId, from, to)
+    + getInsights(userId)
+    + getPatientLogs(patientId)
+  }
+  class AppointmentService {
+    + create(patientId, dto)
+    + getMyAppointments(userId, role)
+    + confirm(appointmentId, therapistId)
+    + cancel(appointmentId, userId, role)
+    + complete(...)
+  }
+}
+
+package "Screening" {
+  class QuestionnaireService {
+    + getDefinition(type)
+    + submit(userId, type, answers)
+    + getMyHistory(userId, type)
+    + getPatientHistory(therapistId, patientId)
+  }
+  class ScreeningService {
+    + analyzeText(userId, text)
+    + analyzeVoice(userId, audio, language)
+    + analyzeFace(userId, image)
+  }
+  class TextAnalysisService {
+    + analyze(userId, text, language)
+  }
+  class MlServiceClient {
+    + analyzeFace(image)
+    + analyzeVoice(audio, language)
+    - post(path, body, timeoutMs)
+  }
+  class SignalService {
+    + saveFacial(userId, result)
+    + saveVoice(userId, result)
+    + saveText(userId, result, source)
+    + getRecent(userId, since)
+    + purgeExpired(now)
+  }
+  class AssessmentService {
+    + assess(userId)
+    + getMyHistory(userId)
+    + getPatientHistory(therapistId, patientId)
+  }
+  class FusionService {
+    + computeRiskIndicator(inputs, now) : RiskIndicator
+  }
+}
+
+package "Shared" {
+  class NotificationService {
+    + createNotification(...)
+    + notifyLinkedTherapistsOfCrisis(patientId, source)
+    + emailTherapist(...)
+    + getMyNotifications(userId)
+    + markAsRead(id, userId)
+  }
+  class PrismaService <<ORM>>
+}
+
+PassportStrategy <|-- LocalStrategy
+PassportStrategy <|-- JwtStrategy
+PassportStrategy <|-- RefreshTokenStrategy
+PassportStrategy <|-- GoogleStrategy
+AuthGuard <|-- LocalAuthGuard
+AuthGuard <|-- JwtAuthGuard
+AuthGuard <|-- RefreshAuthGuard
+AuthGuard <|-- GoogleAuthGuard
+
+AuthController --> AuthService
+LocalStrategy --> AuthService
+JwtStrategy --> AuthService
+RefreshTokenStrategy --> AuthService
+GoogleStrategy --> AuthService
+
+JournalService --> NotificationService
+ChatbotService --> NotificationService
+QuestionnaireService --> NotificationService
+TextAnalysisService --> NotificationService
+
+ScreeningService --> TextAnalysisService
+ScreeningService --> MlServiceClient
+ScreeningService --> SignalService
+AssessmentService --> FusionService
+AssessmentService --> SignalService
+
+AuthService --> PrismaService
+JournalService --> PrismaService
+ChatbotService --> PrismaService
+MoodService --> PrismaService
+AppointmentService --> PrismaService
+QuestionnaireService --> PrismaService
+SignalService --> PrismaService
+AssessmentService --> PrismaService
+NotificationService --> PrismaService
+@enduml

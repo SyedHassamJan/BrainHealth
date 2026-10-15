@@ -1,0 +1,150 @@
+@startuml BrainHealth_Use_Case_Diagram
+left to right direction
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam ArrowColor #444444
+skinparam ActorBorderColor #222222
+skinparam UsecaseBorderColor #333333
+skinparam UsecaseBackgroundColor #EEF3FB
+skinparam RectangleBorderColor #333333
+
+title BrainHealth - Use Case Diagram
+
+' ===== Primary actors (left side) =====
+actor "Patient" as Patient
+actor "Therapist" as Therapist
+actor "Guardian" as Guardian
+actor "Admin" as Admin
+
+' ===== Secondary actors (right side) =====
+actor "Google OAuth" as Google
+actor "ML Service\n(Face & Voice Models)" as ML
+actor "Hugging Face API\n(Text Emotion)" as HF
+actor "Groq LLM API\n(Chatbot)" as Groq
+actor "Email Service\n(SMTP)" as Mail
+actor "Push Notification\nService" as Push
+
+rectangle "BrainHealth System" {
+  usecase "Sign Up" as UC_SignUp
+  usecase "Sign In" as UC_SignIn
+  usecase "Sign In with Google" as UC_Google
+  usecase "Sign Out" as UC_SignOut
+  usecase "Manage Profile" as UC_Profile
+  usecase "View Notifications" as UC_Notif
+
+  usecase "Record Mood Check-in" as UC_Mood
+  usecase "View Mood Insights" as UC_MoodIns
+  usecase "Manage Journal Entries" as UC_Journal
+  usecase "Chat with AI Chatbot" as UC_Chat
+  usecase "Do CBT Exercise" as UC_CBT
+  usecase "Practise Guided Breathing" as UC_Breathe
+  usecase "Link Guardian" as UC_LinkG
+
+  usecase "Complete Questionnaire\n(PHQ-9, GAD-7, DASS-21, OCI-R)" as UC_Quest
+  usecase "Capture Face for Analysis" as UC_Face
+  usecase "Record Voice Sample" as UC_Voice
+  usecase "Submit Text for Analysis" as UC_Text
+  usecase "Generate Screening Result\n(Risk Indicator)" as UC_Assess
+  usecase "View Screening History\nand Progress" as UC_Hist
+  usecase "View Wellbeing Reports" as UC_Report
+
+  usecase "Browse Therapists" as UC_Browse
+  usecase "Review Therapist" as UC_Review
+  usecase "Book Appointment" as UC_Book
+  usecase "Cancel Appointment" as UC_Cancel
+  usecase "Confirm Appointment" as UC_Confirm
+  usecase "Complete Appointment" as UC_Complete
+  usecase "View Linked Patients" as UC_Patients
+  usecase "View Patient Records\n(journals, mood, screening, reports)" as UC_PatRec
+  usecase "Comment on Patient Journal" as UC_Comment
+  usecase "View Patient Wellbeing Summary" as UC_GView
+
+  usecase "Analyse Emotion" as UC_Emotion
+  usecase "Detect Crisis" as UC_Crisis
+  usecase "Send Crisis Alert" as UC_Alert
+
+  usecase "View Admin Dashboard" as UC_ADash
+  usecase "Manage Users" as UC_Users
+  usecase "Verify Therapist" as UC_Verify
+  usecase "Manage CBT Exercises" as UC_ManageCBT
+  usecase "Monitor Crisis Events" as UC_ACrisis
+  usecase "View All Reports" as UC_AReports
+}
+
+' ===== Patient =====
+Patient --> UC_SignUp
+Patient --> UC_SignIn
+Patient --> UC_Google
+Patient --> UC_SignOut
+Patient --> UC_Profile
+Patient --> UC_Notif
+Patient --> UC_Mood
+Patient --> UC_MoodIns
+Patient --> UC_Journal
+Patient --> UC_Chat
+Patient --> UC_CBT
+Patient --> UC_Breathe
+Patient --> UC_LinkG
+Patient --> UC_Quest
+Patient --> UC_Face
+Patient --> UC_Voice
+Patient --> UC_Text
+Patient --> UC_Assess
+Patient --> UC_Hist
+Patient --> UC_Report
+Patient --> UC_Browse
+Patient --> UC_Review
+Patient --> UC_Book
+Patient --> UC_Cancel
+
+' ===== Therapist =====
+Therapist --> UC_SignIn
+Therapist --> UC_SignOut
+Therapist --> UC_Profile
+Therapist --> UC_Notif
+Therapist --> UC_Patients
+Therapist --> UC_PatRec
+Therapist --> UC_Comment
+Therapist --> UC_Confirm
+Therapist --> UC_Complete
+Therapist --> UC_Cancel
+
+' ===== Guardian =====
+Guardian --> UC_SignIn
+Guardian --> UC_SignOut
+Guardian --> UC_Notif
+Guardian --> UC_GView
+
+' ===== Admin =====
+Admin --> UC_SignIn
+Admin --> UC_SignOut
+Admin --> UC_ADash
+Admin --> UC_Users
+Admin --> UC_Verify
+Admin --> UC_ManageCBT
+Admin --> UC_ACrisis
+Admin --> UC_AReports
+
+' ===== Include / extend =====
+UC_Journal ..> UC_Emotion : <<include>>
+UC_Chat ..> UC_Emotion : <<include>>
+UC_Text ..> UC_Emotion : <<include>>
+UC_Voice ..> UC_Emotion : <<include>>
+UC_Journal ..> UC_Crisis : <<include>>
+UC_Chat ..> UC_Crisis : <<include>>
+UC_Quest ..> UC_Crisis : <<include>>
+UC_Alert ..> UC_Crisis : <<extend>>
+UC_Book ..> UC_Browse : <<include>>
+UC_Review ..> UC_Browse : <<extend>>
+UC_Comment ..> UC_PatRec : <<extend>>
+
+' ===== Secondary actors =====
+UC_Google --> Google
+UC_Face --> ML
+UC_Voice --> ML
+UC_Emotion --> HF
+UC_Chat --> Groq
+UC_Alert --> Mail
+UC_Alert --> Push
+@enduml
